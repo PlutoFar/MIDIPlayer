@@ -20,8 +20,23 @@ Core::Impl::configureAudio(std::function<juce::String()> operation) {
   return operation();
 }
 
-juce::String Core::setAudioDriver(const juce::String &name) {
-  return impl->configureAudio([&] { return impl->audio.setDriver(name); });
+void Core::setAudioDriverAsync(const juce::String &name,
+                               std::function<void(juce::String)> completion) {
+  {
+    std::unique_lock lock(impl->stateMutex);
+    if (!impl->audioSession.begin(Impl::Operation::configureDevice)) {
+      lock.unlock();
+      completion(L"当前操作尚未结束，无法修改音频设备");
+      return;
+    }
+  }
+  impl->audio.setDriverAsync(name, [this, completion = std::move(completion)](juce::String error) {
+    {
+      Impl::StateLock lock(impl->stateMutex);
+      impl->audioSession.finish();
+    }
+    completion(std::move(error));
+  });
 }
 
 juce::String Core::configureAudioDevice(

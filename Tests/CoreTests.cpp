@@ -85,6 +85,9 @@ int runCoreTests() {
                        afterFailure.transport.currentTrackIndex == 0 &&
                        !afterFailure.transport.lastError.empty() && core.pluginError().empty(),
          "MIDI errors should preserve the loaded selection and stay in transport");
+  expect(failures, openAndWait(core, invalid) == false &&
+                       core.state().transport.errorRevision == afterFailure.transport.errorRevision + 1,
+         "two attempts to open the same broken file should publish distinct failures");
 
   const auto playlistFile = directory.path.getChildFile("playlist.json");
   expect(failures, core.saveList(pathOf(playlistFile)) &&

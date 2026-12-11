@@ -4,6 +4,34 @@
 #include "../Utils/DebugLogger.h"
 #include "ExportAudioProcessing.h"
 
+namespace {
+
+// 按完整采样组切块。将同一采样的事件拆到两次 processBlock 会改变其时间和先后关系。
+int pluginBlockLength(juce::MidiBufferIterator &next, juce::MidiBufferIterator end,
+                      int offset, int limit) {
+  int count = 0;
+  int groupStart = offset;
+  auto group = next;
+  for (; next != end && (*next).samplePosition < offset + limit; ++next) {
+    if ((*next).samplePosition != groupStart) {
+      groupStart = (*next).samplePosition;
+      group = next;
+    }
+    if (++count > PluginBridge::MidiPacketLimits::maxEventsPerBlock) {
+      next = group;
+      return groupStart - offset;
+    }
+  }
+  return limit;
+}
+
+juce::String midiBlockError(PluginBridge::BlockResult result) {
+  return result == PluginBridge::BlockResult::midiTooDense
+             ? PluginBridge::midiDensityError() : PluginBridge::midiEventTooLargeError();
+}
+
+} // namespace
+
 AudioEngine::AudioEngine()
     : AudioProcessor(BusesProperties().withOutput(
           "Output", juce::AudioChannelSet::stereo(), true)),
@@ -77,8 +105,8 @@ juce::Result AudioEngine::OfflineExportSession::render(
       player, MidiPlayer::ProcessMode::offline, audio, midi, rate);
   if (rendered == PluginBridge::BlockResult::rendered)
     return juce::Result::ok();
-  if (rendered == PluginBridge::BlockResult::midiEventTooLarge)
-    return juce::Result::fail(PluginBridge::midiEventTooLargeError());
+  if (rendered != PluginBridge::BlockResult::workerFailed)
+    return juce::Result::fail(midiBlockError(rendered));
   const auto error = engine.bridge.getLastError();
   return juce::Result::fail(error.isEmpty() ? L"插件进程渲染失败。" : error);
 }
@@ -177,6 +205,8 @@ void AudioEngine::stopRealtimeRenderer() {
   notify();
   // Ordering: IPC 自身有会话失败期限；线程结束前禁止释放其缓冲或插件映射。
   waitForThreadToExit(-1);
+  if (midiPlayer.cursorRevision() != 0)
+    midiPlayer.discardUnheardSamples(realtimeAudio.discard(midiPlayer.cursorRevision()));
 }
 
 bool AudioEngine::startRealtimeRenderer(double rate, int devicePeriod) {
@@ -191,11 +221,10 @@ bool AudioEngine::startRealtimeRenderer(double rate, int devicePeriod) {
   fadeOutDuration = juce::jmax(1, juce::roundToInt(rate * 0.05));
   fadeOutSamples = fadeOutDuration;
   seekCrossfadeDuration = juce::jmax(1, juce::roundToInt(rate * 0.003));
-  seekCrossfadeSamples = seekCrossfadePhase = 0;
+  seekCrossfadeSamples = 0;
   tailSamplesRendered = tailSilentSamples = 0;
   stopCleanupDone = false;
-  renderLatencySamples.store(devicePeriod * 2 + bridge.getLatencySamples());
-  setLatencySamples(renderLatencySamples.load());
+  setLatencySamples(getRenderLatencySamples());
   renderThreadStarted.reset();
   juce::String error = L"无法启动音频渲染线程。";
   if (startThread(juce::Thread::Priority::high)) {
@@ -229,10 +258,10 @@ void AudioEngine::run() {
         continue;
       }
       realtimeBlock.setSize(2, count, false, false, true);
-      renderRealtimeBlock(realtimeBlock, realtimeMidi);
+      const auto revision = renderRealtimeBlock(realtimeBlock, realtimeMidi);
       if (bridge.getStatus() == PluginBridge::BridgeStatus::crashed)
         return;
-      realtimeAudio.write(realtimeBlock);
+      realtimeAudio.write(realtimeBlock, revision);
     }
   } catch (const std::exception &error) {
     setLastPluginError(juce::String(L"音频渲染失败: ") + error.what());
@@ -241,30 +270,42 @@ void AudioEngine::run() {
   }
 }
 
-void AudioEngine::renderRealtimeBlock(juce::AudioBuffer<float> &buffer,
-                                      juce::MidiBuffer &midiMessages) {
+bool AudioEngine::takeRealtimeMidiEventRejection(juce::String *message) {
+  const auto result = realtimeMidiResult.exchange(PluginBridge::BlockResult::rendered);
+  if (result == PluginBridge::BlockResult::rendered)
+    return false;
+  if (message != nullptr)
+    *message = midiBlockError(result);
+  return true;
+}
+
+uint32_t AudioEngine::renderRealtimeBlock(juce::AudioBuffer<float> &buffer,
+                                         juce::MidiBuffer &midiMessages) {
   juce::ScopedNoDenormals noDenormals;
 
   if (requiresPrepare()) {
     buffer.clear();
     midiMessages.clear();
-    return;
+    return 0;
   }
 
   const double renderSampleRate = preparedRenderSampleRate;
   const auto rendered = renderPluginBlock(midiPlayer, MidiPlayer::ProcessMode::realtime,
                                           buffer, midiMessages, renderSampleRate);
   if (rendered != PluginBridge::BlockResult::rendered) {
-    if (rendered == PluginBridge::BlockResult::midiEventTooLarge) {
+    if (rendered != PluginBridge::BlockResult::workerFailed) {
       midiPlayer.setPlaying(false);
       // 失败块已静音。下一个块直接释放当前声部，继续保持插件会话可用。
       fadeOutSamples = 0;
       stopCleanupDone = true;
       midiPlayer.triggerStopCleanup();
-      realtimeMidiEventRejected.store(true);
+      realtimeMidiResult.store(rendered);
+      // 同一采样超限时，插件可能没有收到释放消息。重新准备实例以清除旧声部。
+      if (rendered == PluginBridge::BlockResult::midiTooDense)
+        deviceRevision.fetch_add(1);
     }
     buffer.clear();
-    return;
+    return 0;
   }
 
   const int numSamples = buffer.getNumSamples();
@@ -292,15 +333,15 @@ void AudioEngine::renderRealtimeBlock(juce::AudioBuffer<float> &buffer,
     tailSilentSamples = 0;
   }
 
-  // Reason: `allSoundOff` 会立即切断声部；清理事件所在块静音，后续块按淡入采样数恢复增益。
+  // 复位块不消耗乐曲采样。曲首没有待衔接的前段，淡入会削弱零时刻的起音。
   const bool resetBlock = midiPlayer.consumeSeekOccurred();
   if (resetBlock) {
     buffer.clear();
-    seekCrossfadePhase = 2;
-    seekCrossfadeSamples = seekCrossfadeDuration;
+    seekCrossfadeSamples = midiPlayer.getMusicalPosition().samplePosition > 0.0
+                               ? seekCrossfadeDuration : 0;
   }
 
-  if (!resetBlock && seekCrossfadePhase == 2) {
+  if (!resetBlock && seekCrossfadeSamples > 0) {
     int toFade = juce::jmin(seekCrossfadeSamples, numSamples);
     float startGain =
         1.0f - (float)seekCrossfadeSamples / (float)seekCrossfadeDuration;
@@ -308,8 +349,6 @@ void AudioEngine::renderRealtimeBlock(juce::AudioBuffer<float> &buffer,
                                (float)seekCrossfadeDuration;
     buffer.applyGainRamp(0, toFade, startGain, endGain);
     seekCrossfadeSamples -= toFade;
-    if (seekCrossfadeSamples <= 0)
-      seekCrossfadePhase = 0;
   }
 
   if (!isPlaying && fadeOutSamples > 0) {
@@ -349,6 +388,7 @@ void AudioEngine::renderRealtimeBlock(juce::AudioBuffer<float> &buffer,
     for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
       buffer.setSample(ch, i, buffer.getSample(ch, i) * gain);
   }
+  return midiPlayer.renderedMusicRevision();
 }
 
 bool AudioEngine::loadPlugin(const juce::PluginDescription &description,
@@ -403,10 +443,13 @@ PluginBridge::BlockResult AudioEngine::renderPluginBlock(
 
   const int totalSamples = buffer.getNumSamples();
   player.processBlock(midiMessages, totalSamples, mode);
-  for (int offset = 0; offset < totalSamples;
-       offset += PluginBridge::SharedBlockLayout::maxSamples) {
-    const int chunkSamples =
-        PluginBridge::getSharedBlockChunkSize(totalSamples, offset);
+  auto next = midiMessages.cbegin();
+  for (int offset = 0; offset < totalSamples;) {
+    const int chunkSamples = pluginBlockLength(
+        next, midiMessages.cend(), offset,
+        PluginBridge::getSharedBlockChunkSize(totalSamples, offset));
+    if (chunkSamples == 0)
+      return PluginBridge::BlockResult::midiTooDense;
     juce::AudioBuffer<float> chunk(buffer.getArrayOfWritePointers(),
                                    buffer.getNumChannels(), offset,
                                    chunkSamples);
@@ -419,6 +462,7 @@ PluginBridge::BlockResult AudioEngine::renderPluginBlock(
       }
       return rendered;
     }
+    offset += chunkSamples;
   }
 
   return PluginBridge::BlockResult::rendered;

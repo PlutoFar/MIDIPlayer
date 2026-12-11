@@ -34,6 +34,7 @@ struct TransportState {
   int currentTrackIndex = -1;
   std::wstring currentMidiName;
   std::wstring lastError;
+  uint64_t errorRevision = 0;
   int skippedTracks = 0;
   uint64_t skipRevision = 0;
 };

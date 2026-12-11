@@ -1,4 +1,5 @@
 #include "MainContentComponent.h"
+#include "ProgressTask.h"
 #include "SettingsPersistence.h"
 
 namespace {
@@ -12,46 +13,44 @@ bool shouldAutoOpenPluginEditor(const juce::String &name) {
 } // namespace
 
 void MainContentComponent::startPluginScan() {
-  if (isScanningPlugins)
+  if (progressTask) {
+    showPluginMessage(L"无法扫描", L"请等待当前任务结束。");
     return;
-
-  // Contract: 扫描接口不提供逐插件进度；模态进度窗口使用不确定进度和协作取消。
-  class ScanThread : public juce::ThreadWithProgressWindow {
-  public:
-    ScanThread(midi::Core &c, juce::Component *ownerComponent)
-        : juce::ThreadWithProgressWindow(L"扫描 VST3 插件...", true, true, -1,
-                                         L"取消", ownerComponent),
-          core(c) {}
-
-    void run() override {
-      setProgress(-1.0);
-      result = core.scan([this] { return threadShouldExit(); });
-    }
-
-    midi::Core &core;
+  }
+  struct ScanOutcome {
     juce::Result result = juce::Result::fail(L"无法启动扫描任务。");
+    juce::StringArray moduleErrors;
   };
-
   isScanningPlugins = true;
   pluginSelector.setEnabled(false);
-
-  auto scanner = std::make_unique<ScanThread>(core, this);
-  const bool completed = scanner->runThread();
-  if (scanner->result.wasOk()) {
-    updatePluginList();
-    if (completed) {
-      const int count = pluginSelector.getNumItems();
-      const auto message =
-          count == 0 ? juce::String(L"扫描完成，未发现 VST3 插件")
-                     : L"扫描完成，找到 " + juce::String(count) + L" 个 VST3 插件";
-      operationToast.showTopCenter(message, getLocalBounds(), 3000);
-    }
-  } else if (completed) {
-    showOperationError(L"插件扫描失败", std::wstring(scanner->result.getErrorMessage().toWideCharPointer()));
-  }
-
-  isScanningPlugins = false;
-  pluginSelector.setEnabled(true);
+  progressTask = std::make_unique<ProgressTask<ScanOutcome>>(
+      *this, L"扫描 VST3 插件...", ScanOutcome{},
+      [this](juce::ThreadWithProgressWindow &task) {
+        task.setProgress(-1.0);
+        ScanOutcome outcome;
+        outcome.result = core.scan([&task] { return task.threadShouldExit(); },
+                                   &outcome.moduleErrors);
+        return outcome;
+      },
+      [this](ScanOutcome outcome, bool cancelled) {
+        progressTask.reset();
+        isScanningPlugins = false;
+        pluginSelector.setEnabled(true);
+        if (outcome.result.failed()) {
+          if (!cancelled)
+            showPluginMessage(L"插件扫描失败", outcome.result.getErrorMessage());
+          return;
+        }
+        updatePluginList();
+        const auto summary = L"扫描完成，找到 " + juce::String(pluginSelector.getNumItems()) +
+                             L" 个 VST3 乐器";
+        if (!outcome.moduleErrors.isEmpty())
+          showPluginMessage(L"部分插件扫描失败", summary + "\n\n" +
+                            outcome.moduleErrors.joinIntoString("\n"));
+        else
+          operationToast.showTopCenter(summary, getLocalBounds(), 3000);
+      });
+  progressTask->launchThread();
 }
 
 void MainContentComponent::confirmUnloadPlugin() {

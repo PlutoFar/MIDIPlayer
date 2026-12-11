@@ -6,7 +6,7 @@
 // Responsibilities: 音频设备枚举、配置、设备回调连接及 XML 持久化。
 // Ownership: 持有设备管理器与回调播放器，借用处理器；服务必须先于处理器析构。
 // Concurrency: 构造、析构、枚举及修改操作在消息线程执行；状态查询按下面的契约读取。
-class AudioDeviceService final : private juce::ChangeListener,
+class AudioDeviceService final : private juce::ChangeListener, private juce::Timer,
                                  public juce::ChangeBroadcaster {
 public:
   // Side effect: 恢复设备或尝试默认设备并连接处理器；无设备时仍构造成功，诊断保存在 `lastError`。
@@ -16,10 +16,10 @@ public:
   AudioDeviceState state(bool rescan);
   // Preconditions: `Core` 已排除导出和插件控制并发；原生控制面板允许嵌套消息循环。
   // Postconditions: 空字符串表示修改与保存成功；错误可能发生在设备已切换之后。
-  juce::String setDriver(const juce::String &name);
+  void setDriverAsync(juce::String name, std::function<void(juce::String)> completion);
   juce::String apply(const juce::AudioDeviceManager::AudioDeviceSetup &setup);
   juce::String showControlPanel();
-  bool needsRecovery() const { return recoveryRequested; }
+  bool needsRecovery() const;
   juce::String recoverDefaultDevice();
   // Side effect: 向当前输出设备发送 JUCE 测试音；可用性由调用方决定。
   void playTestSound();
@@ -41,6 +41,9 @@ private:
   // Concurrency: 仅消息线程读取实际设备，再发布原子可用性与加锁错误；两者不组成原子快照。
   void publishStatus(const juce::String &diagnostic);
   void changeListenerCallback(juce::ChangeBroadcaster *) override;
+  void timerCallback() override;
+  juce::String nextDriver;
+  std::function<void(juce::String)> driverCompletion;
   juce::File file;
   juce::AudioDeviceManager manager;
   juce::AudioProcessorPlayer player;

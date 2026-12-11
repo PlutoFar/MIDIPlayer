@@ -5,7 +5,8 @@
 
 namespace midi {
 
-juce::Result Core::Impl::scan(std::function<bool()> shouldCancel) {
+juce::Result Core::Impl::scan(std::function<bool()> shouldCancel,
+                              juce::StringArray *moduleErrors) {
   {
     StateLock lock(stateMutex);
     if (!audioSession.begin(Operation::scanPlugins))
@@ -17,19 +18,24 @@ juce::Result Core::Impl::scan(std::function<bool()> shouldCancel) {
     StateLock lock(stateMutex);
     library.copyPluginListTo(scanned);
   }
-  const auto scannedResult =
-      PluginBridge::scanPluginListInChildProcess(scanned, scanned, shouldCancel);
+  juce::StringArray errors;
+  const auto scannedResult = PluginBridge::scanPluginListInChildProcess(
+      scanned, scanned, shouldCancel, {}, &errors);
   if (scannedResult.failed())
     return scannedResult;
   const auto xml = scanned.createXml();
   if (xml == nullptr)
     return juce::Result::fail(L"无法生成插件目录缓存");
+  if (shouldCancel && shouldCancel())
+    return juce::Result::fail(L"插件扫描已取消。");
   if (const auto saved = library.savePluginList(*xml); saved.failed())
     return saved;
   {
     StateLock lock(stateMutex);
     library.publishPluginList(*xml);
   }
+  if (moduleErrors != nullptr)
+    *moduleErrors = std::move(errors);
   return juce::Result::ok();
 }
 

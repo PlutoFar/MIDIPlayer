@@ -73,13 +73,21 @@ public:
            exeDir.getChildFile("portable_debug.dat").existsAsFile();
   }
 
-  // Units: 音量存储滑块的 [0,1] 比例；音频增益曲线由界面向核心发命令时转换。
+  // 静音独立保存，masterVolume 始终保留最后的非零滑块比例。
   float getMasterVolume() const {
-    return (float)settings.getDoubleValue("masterVolume", 0.8);
+    return settings.getBoolValue("muted", false) ? 0.0f : storedVolume();
+  }
+
+  float getUnmutedVolume() const {
+    const auto value = storedVolume();
+    // 旧配置只有零音量时，沿用首次运行的音量。
+    return value > 0.0f ? value : defaultVolume;
   }
 
   void setMasterVolume(float volume) {
-    settings.setValue("masterVolume", juce::jlimit(0.0f, 1.0f, volume));
+    settings.setValue("muted", volume <= 0.0f);
+    if (volume > 0.0f)
+      settings.setValue("masterVolume", juce::jmin(1.0f, volume));
   }
 
   int getPlayMode() const { return settings.getIntValue("playMode", 1); }
@@ -414,6 +422,11 @@ public:
   }
 
 private:
+  static constexpr float defaultVolume = 0.8f;
+  float storedVolume() const {
+    return juce::jlimit(0.0f, 1.0f, static_cast<float>(
+        settings.getDoubleValue("masterVolume", defaultVolume)));
+  }
   juce::PropertySet settings;
   juce::File settingsFile;
   juce::String lastSaveError;

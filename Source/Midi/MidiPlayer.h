@@ -206,6 +206,20 @@ public:
 
   bool hasSequence() const { return sequenceLoaded.load(); }
 
+  // 由渲染线程在 processBlock 后读取。0 表示没有推进乐曲位置的音频块。
+  uint32_t renderedMusicRevision() const {
+    return playbackPosition > renderPosition ? playbackPositionRevision : 0;
+  }
+
+  uint32_t cursorRevision() const { return playbackPositionRevision; }
+
+  // 消费方停止后、重新定位前，将恢复点退到设备已读取的位置。
+  // 新定位拥有独立的 positionRevision，仍由 getPositionInSamples 优先返回。
+  void discardUnheardSamples(int samples) {
+    if (samples > 0)
+      renderedPosition.store(playbackPosition - samples, std::memory_order_release);
+  }
+
   // Preconditions: 唯一消费方在 `processBlock` 后查询，偏移属于刚生成的块。
   MusicalPosition getMusicalPosition(int offset = 0) const {
     const auto *snapshot = getAudioThreadSnapshot();
@@ -351,6 +365,7 @@ private:
   int recoveryIndex = 0;
   bool recoveryIsSeek = false;
   std::array<std::array<bool, 128>, 16> activeNotes{};
+  std::array<bool, 16> activeChannelPressure{};
   static constexpr std::array<int, 3> pedalControllers{64, 66, 67};
   std::array<std::array<bool, pedalControllers.size()>, 16> activePedals{};
 
@@ -521,38 +536,49 @@ private:
 
   void addTrackedEvent(juce::MidiBuffer &buffer,
                        const juce::MidiMessage &message, int sampleOffset) {
-    buffer.addEvent(message, sampleOffset);
-
-    const int channel = message.getChannel() - 1;
-    if (channel < 0)
-      return;
-
-    auto &notes = activeNotes[static_cast<size_t>(channel)];
-    if (message.isNoteOnOrOff()) {
-      notes[static_cast<size_t>(message.getNoteNumber())] = message.isNoteOn();
-    } else if (message.isController()) {
-      const int controller = message.getControllerNumber();
-      auto &pedals = activePedals[static_cast<size_t>(channel)];
-      if (controller == 121)
-        pedals.fill(false);
-      else if (controller == 120 || controller >= 123)
-        notes.fill(false);
-      else {
-        for (size_t index = 0; index < pedalControllers.size(); ++index)
-          if (pedalControllers[index] == controller)
-            pedals[index] = message.getControllerValue() != 0;
+    const int midiChannel = message.getChannel();
+    if (midiChannel > 0) {
+      const auto channel = static_cast<size_t>(midiChannel - 1);
+      if (message.isNoteOnOrOff()) {
+        activeNotes[channel][static_cast<size_t>(message.getNoteNumber())] = message.isNoteOn();
+      } else if (message.isChannelPressure()) {
+        activeChannelPressure[channel] = message.getChannelPressureValue() != 0;
+      } else if (message.isController()) {
+        const int controller = message.getControllerNumber();
+        auto &pedals = activePedals[channel];
+        if (controller == 121) {
+          pedals.fill(false);
+          if (activeChannelPressure[channel]) {
+            buffer.addEvent(juce::MidiMessage::channelPressureChange(midiChannel, 0), sampleOffset);
+            activeChannelPressure[channel] = false;
+          }
+        } else if (controller == 120 || controller >= 123) {
+          // VST3 可忽略未映射的通道模式消息，显式松键在原消息生效前到达乐器。
+          releaseHeldNotes(buffer, midiChannel, sampleOffset);
+        } else {
+          for (size_t index = 0; index < pedalControllers.size(); ++index)
+            if (pedalControllers[index] == controller)
+              pedals[index] = message.getControllerValue() != 0;
+        }
       }
+    }
+    buffer.addEvent(message, sampleOffset);
+  }
+
+  void releaseHeldNotes(juce::MidiBuffer &buffer, int midiChannel, int offset) {
+    auto &notes = activeNotes[static_cast<size_t>(midiChannel - 1)];
+    for (size_t note = 0; note < notes.size(); ++note) {
+      if (!notes[note])
+        continue;
+      buffer.addEvent(juce::MidiMessage::noteOff(midiChannel, static_cast<int>(note)), offset);
+      notes[note] = false;
     }
   }
 
   void releaseHeldState(juce::MidiBuffer &buffer, int offset) {
     for (size_t channel = 0; channel < activeNotes.size(); ++channel) {
       const int midiChannel = static_cast<int>(channel) + 1;
-      const auto &notes = activeNotes[channel];
-      for (size_t note = 0; note < notes.size(); ++note)
-        if (notes[note])
-          addTrackedEvent(buffer, juce::MidiMessage::noteOff(midiChannel, static_cast<int>(note)),
-                          offset);
+      releaseHeldNotes(buffer, midiChannel, offset);
 
       const auto &pedals = activePedals[channel];
       for (size_t index = 0; index < pedals.size(); ++index)

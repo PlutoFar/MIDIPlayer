@@ -109,6 +109,39 @@ int runAudioSessionTests() {
                        engine.preparePlugin(replacement) && !engine.requiresPrepare(),
          "a replacement device configuration should recover the realtime renderer");
 
+  // 用测试乐器的单采样脉冲检查零时刻起音。旧的 3 ms 淡入会将它整个消除。
+  auto attack = std::make_unique<juce::MidiMessageSequence>();
+  attack->addEvent(juce::MidiMessage::noteOn(1, 64, (juce::uint8)100));
+  attack->addEvent(juce::MidiMessage::noteOff(1, 64), 0.25);
+  auto &player = engine.getMidiPlayer();
+  player.setSequence(std::move(attack), 48000);
+  player.seekTo(0, true);
+  player.setPlaying(true);
+  juce::AudioBuffer<float> audio(2, 256);
+  juce::MidiBuffer midi;
+  float firstPeak = 0.0f;
+  const auto attackStart = juce::Time::getMillisecondCounter();
+  while (player.getPositionInSamples() < 1024 &&
+         juce::Time::getMillisecondCounter() - attackStart < 3000) {
+    engine.processBlock(audio, midi);
+    firstPeak = juce::jmax(firstPeak, audio.getMagnitude(0, 256));
+    juce::Thread::sleep(5);
+  }
+  expect(failures, std::abs(firstPeak - 0.4f) < 0.0001f,
+         "the first sample of a new track must retain its full attack");
+
+  RealtimeAudioBuffer queued;
+  queued.prepare(512);
+  queued.write(audio, 1);
+  queued.write(audio, 0);
+  juce::AudioBuffer<float> consumed(2, 384);
+  queued.read(consumed);
+  queued.write(audio, 2);
+  consumed.setSize(2, 192);
+  queued.read(consumed);
+  expect(failures, queued.discard(2) == 192 && queued.freeSamples() == 512,
+         "restore should count only unread frames of the current cursor across FIFO wrap");
+
   juce::MemoryBlock sysEx(PluginBridge::MidiPacketLimits::maxEventBytes - 1, true);
   auto oversized = juce::MidiMessage::createSysExMessage(
       sysEx.getData(), static_cast<int>(sysEx.getSize()));
@@ -117,8 +150,6 @@ int runAudioSessionTests() {
   sequence->addEvent(oversized);
   engine.getMidiPlayer().setSequence(std::move(sequence), 48000);
   engine.getMidiPlayer().setPlaying(true);
-  juce::AudioBuffer<float> audio(2, 256);
-  juce::MidiBuffer midi;
   bool rejectedEvent = false;
   const auto started = juce::Time::getMillisecondCounter();
   while (!rejectedEvent && juce::Time::getMillisecondCounter() - started < 3000) {

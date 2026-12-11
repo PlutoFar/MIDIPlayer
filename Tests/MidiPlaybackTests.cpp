@@ -70,6 +70,23 @@ int runMidiPlaybackTests() {
     miditest::expect(failures, condition, message);
   };
 
+  for (int cc : {120, 123}) {
+    auto notes = std::make_unique<juce::MidiMessageSequence>();
+    addEvent(*notes, juce::MidiMessage::noteOn(1, 60, (juce::uint8)90), 0);
+    addEvent(*notes, juce::MidiMessage::noteOn(2, 60, (juce::uint8)90), 0);
+    addEvent(*notes, juce::MidiMessage::controllerEvent(1, cc, 0), 0.125);
+    addEvent(*notes, juce::MidiMessage::noteOff(2, 60), 0.5);
+    MidiPlayer transport;
+    transport.setSequence(std::move(notes), 1000);
+    transport.setPlaying(true);
+    juce::MidiBuffer events;
+    transport.processBlock(events, 256);
+    expect(findNoteSamplePosition(events, false, 1, 60) == 125 &&
+               !containsNoteOff(events, 2, 60) &&
+               findControllerSamplePosition(events, 1, cc, 0) == 125,
+           "channel mode must release held notes explicitly on the addressed channel");
+  }
+
   MidiPlayer midiPlayer;
   auto playingSequence = std::make_unique<juce::MidiMessageSequence>();
   addEvent(*playingSequence, juce::MidiMessage::noteOn(1, 60, (juce::uint8)100),

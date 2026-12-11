@@ -83,6 +83,7 @@ bool Core::Impl::beginMidiLoad(std::vector<MidiLoadTarget> targets,
         } else {
           StateLock resultLock(stateMutex);
           midiErrorText = result.getErrorMessage();
+          ++midiErrorRevision;
         }
         const bool pluginMissing = result.wasOk() && !engine.hasPluginLoaded();
         if (completion)
@@ -95,6 +96,7 @@ bool Core::Impl::beginMidiLoad(std::vector<MidiLoadTarget> targets,
     engine.getMidiPlayer().setPlaying(false);
   } else {
     midiErrorText = accepted.getErrorMessage();
+    ++midiErrorRevision;
   }
   return accepted.wasOk();
 }

@@ -196,6 +196,7 @@ MainContentComponent::MainContentComponent(
 }
 
 MainContentComponent::~MainContentComponent() {
+  cancelProgressTask();
   removeMouseListener(&tooltipOverlay);
   tooltipOverlay.hideTooltip();
   stopTimer();
@@ -206,6 +207,18 @@ MainContentComponent::~MainContentComponent() {
   pluginLoadingWindow.deleteAndZero();
   pluginMessageWindow.deleteAndZero();
   setLookAndFeel(nullptr);
+}
+
+void MainContentComponent::cancelProgressTask() {
+  if (!progressTask)
+    return;
+  // 任务只依赖核心和子进程。先结束工作线程，再销毁其结果及进度窗口。
+  progressTask->stopThread(-1);
+  progressTask.reset();
+  if (isScanningPlugins) {
+    isScanningPlugins = false;
+    updatePluginList();
+  }
 }
 
 void MainContentComponent::timerCallback() {
@@ -302,10 +315,9 @@ void MainContentComponent::timerCallback() {
     playlistPanel.setCurrentTrackIndex(transport.currentTrackIndex);
   trackLabel.setText(juce::String(transport.currentMidiName.c_str()),
                      juce::dontSendNotification);
-  const juce::String midiError(transport.lastError.c_str());
-  if (midiError != lastMidiErrorShown) {
-    lastMidiErrorShown = midiError;
-    if (midiError.isNotEmpty())
+  if (transport.errorRevision != lastMidiErrorRevision && pluginMessageWindow == nullptr) {
+    lastMidiErrorRevision = transport.errorRevision;
+    if (!transport.lastError.empty())
       showOperationError(L"MIDI 处理失败", transport.lastError);
   }
   if (transport.skipRevision != lastTrackSkipRevision) {
@@ -620,14 +632,12 @@ void MainContentComponent::toggleLoopMode() {
 }
 
 void MainContentComponent::toggleMute() {
-  isMuted = !isMuted;
-  if (isMuted) {
-    volumeBeforeMute = volumeSlider.getValue();
-    volumeSlider.setValue(0.0, juce::sendNotification);
-  } else {
-    volumeSlider.setValue(volumeBeforeMute, juce::sendNotification);
-  }
-  repaint();
+  const auto current = static_cast<float>(volumeSlider.getValue());
+  auto &settings = getAppSettings();
+  if (current > 0.0f)
+    settings.setMasterVolume(current);
+  volumeSlider.setValue(current > 0.0f ? 0.0f : settings.getUnmutedVolume(),
+                        juce::sendNotificationSync);
 }
 
 void MainContentComponent::updateLoopButtonTooltip() {
@@ -655,10 +665,6 @@ void MainContentComponent::sliderValueChanged(juce::Slider *s) {
     // Invariant: 设置存储滑块比例，只有发送 `Core::volume` 时转换为音频增益。
     getAppSettings().setMasterVolume(vol);
     core.volume(volumeLevelToGain(vol));
-    if (vol > 0.0f) {
-      isMuted = false;
-      volumeBeforeMute = vol;
-    }
     if (volumeSlider.isThumbDragActive())
       updateVolumeTooltip();
     repaint();

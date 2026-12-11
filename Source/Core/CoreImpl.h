@@ -78,7 +78,7 @@ struct Core::Impl : private juce::AsyncUpdater, private juce::Timer {
   juce::String configureAudio(std::function<juce::String()> operation);
 
   // Concurrency: 插件入口遵循 `Core` 的消息线程/扫描线程约定；目录引用访问由 `stateMutex` 串行化。
-  juce::Result scan(std::function<bool()> shouldCancel);
+  juce::Result scan(std::function<bool()> shouldCancel, juce::StringArray *moduleErrors);
   juce::Result loadAsync(const PluginId &id, CommandCompletion completion);
   juce::Result unloadAsync(CommandCompletion completion);
   juce::Result editorAsync(CommandCompletion completion);
@@ -96,6 +96,7 @@ struct Core::Impl : private juce::AsyncUpdater, private juce::Timer {
                      std::function<void(bool)> completion = {},
                      std::function<void()> onPluginMissing = {});
   juce::String midiErrorText;
+  uint64_t midiErrorRevision = 0;
   int midiSkippedTracks = 0;
   uint64_t midiSkipRevision = 0;
   void play();

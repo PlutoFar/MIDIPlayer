@@ -69,8 +69,10 @@ public:
   }
   float getMasterVolume() const { return masterVolume.load(); }
   uint64_t getUnderrunCount() const { return underrunCount.load(); }
-  int getRenderLatencySamples() const { return renderLatencySamples.load(); }
-  bool takeRealtimeMidiEventRejection() { return realtimeMidiEventRejected.exchange(false); }
+  int getRenderLatencySamples() const {
+    return hasPluginLoaded() ? deviceBlockSize.load() * 2 + bridge.getLatencySamples() : 0;
+  }
+  bool takeRealtimeMidiEventRejection(juce::String *message = nullptr);
   juce::String getLastPluginError() const {
     const juce::ScopedLock lock(errorLock);
     return lastPluginError;
@@ -124,7 +126,8 @@ private:
   void run() override;
   bool startRealtimeRenderer(double rate, int devicePeriod);
   void stopRealtimeRenderer();
-  void renderRealtimeBlock(juce::AudioBuffer<float> &, juce::MidiBuffer &);
+  // 返回此块推进的播放游标代次，设备重配和静音清理块返回 0。
+  uint32_t renderRealtimeBlock(juce::AudioBuffer<float> &, juce::MidiBuffer &);
   // Ordering: 启动结果在线程注册 MMCSS 后发布，设备回调只在成功后恢复。
   juce::WaitableEvent renderThreadStarted;
   juce::Result renderThreadStartResult{juce::Result::ok()};
@@ -135,8 +138,7 @@ private:
   int renderQuantum = 512;
   double preparedRenderSampleRate = 44100.0;
   std::atomic<uint64_t> underrunCount{0};
-  std::atomic<int> renderLatencySamples{0};
-  std::atomic<bool> realtimeMidiEventRejected{false};
+  std::atomic<PluginBridge::BlockResult> realtimeMidiResult{PluginBridge::BlockResult::rendered};
   void setLastPluginError(const juce::String &message) {
     const juce::ScopedLock lock(errorLock);
     lastPluginError = message;
@@ -164,10 +166,9 @@ private:
   int tailSamplesRendered = 0;
   int tailSilentSamples = 0;
 
-  // Ordering: seek 清理块先静音，后续音频按剩余采样数淡入；阶段 0 为结束，2 为淡入。
+  // 仅曲中跳转需要淡入，曲首的第一个有效采样保持原幅度。
   int seekCrossfadeDuration = 128;
   int seekCrossfadeSamples = 0;
-  int seekCrossfadePhase = 0;
 
   mutable juce::CriticalSection errorLock;
   juce::String lastPluginError;

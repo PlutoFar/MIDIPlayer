@@ -1,5 +1,5 @@
 #include "ExportDialog.h"
-#include "OfflineExportThread.h"
+#include "ProgressTask.h"
 #include "MainContentComponent.h"
 #include "SettingsPersistence.h"
 
@@ -186,11 +186,29 @@ void MainContentComponent::chooseExportTarget(std::wstring sourcePath,
 void MainContentComponent::performExport(const std::wstring &sourcePath,
                                          const ExportSettings &settings,
                                          const juce::File &targetFile) {
-  auto thread = std::make_unique<OfflineExportThread>(
-      core, sourcePath, targetFile, settings, this);
-  thread->runThread();
+  if (progressTask) {
+    showPluginMessage(L"无法导出", L"请等待当前任务结束。");
+    return;
+  }
+  midi::Core::ExportRequest request{
+      sourcePath, targetFile.getFullPathName().toWideCharPointer(), settings};
+  progressTask = std::make_unique<ProgressTask<ExportOutcome>>(
+      *this, L"正在导出高保真音频...",
+      ExportOutcome{ExportStatus::failed, false, L"无法启动导出任务。"},
+      [this, request = std::move(request)](juce::ThreadWithProgressWindow &task) {
+        return core.runExport(request,
+            [&task](float progress) { task.setProgress(progress); },
+            [&task] { return task.threadShouldExit(); });
+      },
+      [this, targetFile](ExportOutcome outcome, bool) {
+        progressTask.reset();
+        finishExport(targetFile, outcome);
+      });
+  progressTask->launchThread();
+}
 
-  const auto &outcome = thread->outcome;
+void MainContentComponent::finishExport(const juce::File &targetFile,
+                                        const ExportOutcome &outcome) {
   if (outcome.status == ExportStatus::failed) {
     const auto message = outcome.targetWritten
                              ? L"音频已保存到 " + targetFile.getFullPathName() +

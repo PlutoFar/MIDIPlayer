@@ -165,11 +165,14 @@ public:
   juce::Result refreshTrack(int index) {
     if (index < 0 || index >= tracks.size())
       return juce::Result::fail(L"曲目已不在播放列表中");
-    auto &t = tracks.getReference(index);
-    setTrackAvailable(index, t.file.existsAsFile());
-    if (!t.available)
+    const auto &file = tracks.getReference(index).file;
+    const bool available = file.existsAsFile();
+    // 文件可用性属于路径，列表中的重复条目各自保留 ID 和排序。
+    for (int row = 0; row < tracks.size(); ++row)
+      if (tracks.getReference(row).file == file)
+        setTrackAvailable(row, available);
+    if (!available)
       return juce::Result::fail(L"文件不存在或不可用");
-    t.name = t.file.getFileNameWithoutExtension();
     return juce::Result::ok();
   }
 

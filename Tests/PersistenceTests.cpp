@@ -95,6 +95,11 @@ int runPersistenceTests() {
                        restored.getTrack(0)->file == restored.getTrack(2)->file &&
                        restored.getTrack(0)->id != restored.getTrack(2)->id,
          "duplicate paths should receive distinct session identities");
+  restored.setTrackAvailable(0, false);
+  restored.setTrackAvailable(2, false);
+  expect(failures, restored.refreshTrack(0).wasOk() && restored.getTrack(0)->available &&
+                       restored.getTrack(2)->available && !restored.hasChanges(),
+         "a path refresh must restore all duplicate rows without editing the playlist");
 
   const auto settingsFile = tempDir.getChildFile("Settings.xml");
   const auto settingsNeighbour = tempDir.getChildFile("Settings.xml.tmp");
@@ -109,6 +114,8 @@ int runPersistenceTests() {
            "settings should expose the corrupt-file quarantine result");
     expect(failures, settings.getMasterVolume() == 0.8f,
            "settings should use defaults after corrupt input is quarantined");
+    settings.setMasterVolume(0.57f);
+    settings.setMasterVolume(0.0f);
   }
 
   juce::Array<juce::File> quarantined;
@@ -121,6 +128,9 @@ int runPersistenceTests() {
 
   {
     UserSettings settings(settingsFile);
+    expect(failures, settings.getMasterVolume() == 0.0f &&
+                         std::abs(settings.getUnmutedVolume() - 0.57f) < 0.0001f,
+           "muting should preserve the last audible level across restarts");
     expect(failures, settings.getBaseUIFontSize() == 14.0f,
            "UI font size should default to 14");
     expect(failures, settings.getUIFontSize() == 16.0f,

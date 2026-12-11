@@ -166,6 +166,7 @@ public:
 
     bool confirmQuit() {
       auto &content = *static_cast<MainContentComponent *>(getContentComponent());
+      content.cancelProgressTask();
       if (content.hasUnsavedChanges()) {
         // Windows 会隐藏最小化窗口拥有的对话框，必须先恢复主窗口再定位提示。
         restoreAndActivate();

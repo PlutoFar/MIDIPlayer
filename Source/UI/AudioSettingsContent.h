@@ -38,6 +38,7 @@ private:
 
   void changeListenerCallback(juce::ChangeBroadcaster *) override;
 
+  void showDeviceChange();
   void beginDeviceChange(std::function<juce::String()> operation,
                          bool rescanDevices);
 
@@ -56,7 +57,13 @@ private:
 
   juce::Label sectionLabel;
   juce::Label driverLabel, deviceLabel, sampleRateLabel, bufferSizeLabel;
-  juce::Label channelPairLabel, statusTitleLabel, statusDetailLabel;
+  struct DeviceDetailLabel final : juce::Label {
+    explicit DeviceDetailLabel(AudioSettingsContent &panel) : owner(panel) {}
+    juce::String getTooltip() override;
+    AudioSettingsContent &owner;
+  };
+  juce::Label channelPairLabel, statusTitleLabel;
+  DeviceDetailLabel statusDetailLabel{*this};
   juce::ComboBox driverBox, deviceBox, sampleRateBox, bufferSizeBox;
   juce::ComboBox channelPairBox;
   juce::TextButton controlPanelButton, testButton;

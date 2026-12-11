@@ -50,6 +50,7 @@ AppState Core::Impl::buildState() {
   s.transport.currentTrackIndex = currentTrackIndex();
   s.transport.currentMidiName = toW(loadedTrack.source.getFileNameWithoutExtension());
   s.transport.lastError = toW(midiErrorText);
+  s.transport.errorRevision = midiErrorRevision;
   s.transport.skippedTracks = midiSkippedTracks;
   s.transport.skipRevision = midiSkipRevision;
 
@@ -143,8 +144,8 @@ void Core::setScrubbing(bool active) {
 }
 
 // library
-juce::Result Core::scan(std::function<bool()> shouldCancel) {
-  return impl->scan(std::move(shouldCancel));
+juce::Result Core::scan(std::function<bool()> shouldCancel, juce::StringArray *moduleErrors) {
+  return impl->scan(std::move(shouldCancel), moduleErrors);
 }
 std::vector<PluginInfo> Core::plugins() const {
   Impl::StateLock lock(impl->stateMutex);

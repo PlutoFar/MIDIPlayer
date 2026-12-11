@@ -12,7 +12,7 @@
 namespace PluginBridge {
 
 enum class BridgeStatus { stopped, starting, ready, crashed };
-enum class BlockResult { rendered, midiEventTooLarge, workerFailed };
+enum class BlockResult { rendered, midiEventTooLarge, midiTooDense, workerFailed };
 
 struct BridgeState {
   BridgeStatus status = BridgeStatus::stopped;

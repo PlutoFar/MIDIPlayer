@@ -48,8 +48,9 @@ public:
   void setScrubbing(bool active);
 
   // Concurrency: 同步扫描在调用线程执行，取消回调也在该线程调用。
-  // Postconditions: 扫描及缓存替换均成功后发布目录。
-  juce::Result scan(std::function<bool()> shouldCancel = {});
+  // 目录成功发布后，moduleErrors 按模块报告未能加载的插件。
+  juce::Result scan(std::function<bool()> shouldCancel = {},
+                    juce::StringArray *moduleErrors = nullptr);
   // Postconditions: 返回当前目录副本；目录变更后由界面按需重新读取。
   std::vector<PluginInfo> plugins() const;
   // Preconditions: 消息线程调用；`loadAsync` 的 `id` 来自 `plugins()`，回调自行约束界面对象寿命。
@@ -126,7 +127,9 @@ public:
   AudioDeviceState audioDeviceState(bool rescan = false);
   // Postconditions: 空字符串表示配置及保存成功；失败返回诊断，设备可能已切换但保存失败。
   // Concurrency: 插件任务、导出或其他设备配置期间拒绝修改；原生控制面板可运行嵌套消息循环。
-  juce::String setAudioDriver(const juce::String &name);
+  // 驱动释放和重新打开跨越消息循环，完成回调在消息线程执行。
+  void setAudioDriverAsync(const juce::String &name,
+                           std::function<void(juce::String)> completion);
   juce::String
   configureAudioDevice(const juce::AudioDeviceManager::AudioDeviceSetup &setup);
   juce::String showAudioControlPanel();

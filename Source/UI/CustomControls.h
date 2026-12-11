@@ -419,8 +419,14 @@ public:
       return;
     }
 
-    if (isVisible() && shouldDismissTooltipForCurrentState())
-      hideTooltip();
+    if (isVisible()) {
+      if (shouldDismissTooltipForCurrentState()) {
+        hideTooltip();
+      } else if (currentText != pendingText) {
+        // 音频延迟和欠载统计可以在悬浮期间改变，更新内容时不重复等待。
+        showTooltipNow();
+      }
+    }
   }
 
 private:
@@ -475,7 +481,7 @@ private:
   }
 
   bool shouldDismissTooltipForCurrentState(
-      juce::Component *targetOverride = nullptr) const {
+      juce::Component *targetOverride = nullptr) {
     auto *target = targetOverride != nullptr
                        ? targetOverride
                        : currentTarget.getComponent();
@@ -500,12 +506,13 @@ private:
     }
 
     auto *tooltipClient = dynamic_cast<juce::TooltipClient *>(target);
-    if (tooltipClient == nullptr || tooltipClient->getTooltip().isEmpty() ||
-        target->isCurrentlyBlockedByAnotherModalComponent())
+    if (tooltipClient == nullptr || target->isCurrentlyBlockedByAnotherModalComponent())
       return true;
 
-    return juce::ModifierKeys::getCurrentModifiers()
-        .isAnyMouseButtonDown();
+    const auto text = tooltipClient->getTooltip();
+    if (targetOverride == nullptr)
+      pendingText = text;
+    return text.isEmpty() || juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown();
   }
 
   void showTooltipNow() {

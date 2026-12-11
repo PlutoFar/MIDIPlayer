@@ -45,6 +45,7 @@ public:
   // Preconditions: 宿主在消息线程、窗口销毁前调用；失败诊断由退出流程处理。
   // Postconditions: 保存当前音量、播放模式及已修改的用户配置。
   [[nodiscard]] juce::Result saveSettings();
+  void cancelProgressTask();
 
   void timerCallback() override;
 
@@ -140,6 +141,7 @@ private:
 
   void performExport(const std::wstring &sourcePath, const ExportSettings &settings,
                      const juce::File &targetFile);
+  void finishExport(const juce::File &targetFile, const ExportOutcome &outcome);
 
   void runLater(int delayMs, std::function<void(MainContentComponent &)> fn);
 
@@ -238,7 +240,7 @@ private:
   void loadSettings();
 
   midi::Core &core;
-  juce::String lastMidiErrorShown;
+  uint64_t lastMidiErrorRevision = 0;
   uint64_t lastTrackSkipRevision = 0;
   FluentLookAndFeel &fluentLookAndFeel;
 
@@ -272,12 +274,11 @@ private:
   juce::Component::SafePointer<juce::DialogWindow> pluginMessageWindow;
   bool isUserDraggingProgress = false;
   bool isScanningPlugins = false;
+  std::unique_ptr<juce::ThreadWithProgressWindow> progressTask;
   juce::Component::SafePointer<juce::DialogWindow> pluginLoadingWindow;
   bool pluginLoadInProgress = false;
   bool lastPlayingState = false;
   bool isDragOver = false;
-  bool isMuted = false;
-  double volumeBeforeMute = 1.0;
   float playbackModeAnimationScale = 1.0f;
   ToastComponent operationToast;
   EmbeddedTooltip tooltipOverlay;

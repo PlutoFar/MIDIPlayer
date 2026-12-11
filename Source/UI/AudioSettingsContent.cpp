@@ -43,8 +43,12 @@ AudioSettingsContent::AudioSettingsContent(midi::Core &c,
     const auto &types = deviceState.driverTypes;
     if (juce::isPositiveAndBelow(index, types.size())) {
       const auto typeName = types[index];
-      beginDeviceChange(
-          [this, typeName]() { return core.setAudioDriver(typeName); }, true);
+      showDeviceChange();
+      auto panel = juce::Component::SafePointer<AudioSettingsContent>(this);
+      core.setAudioDriverAsync(typeName, [panel](const juce::String &error) {
+        if (panel != nullptr)
+          panel->finishDeviceChange(error, true);
+      });
     }
   };
 
@@ -263,11 +267,7 @@ void AudioSettingsContent::changeListenerCallback(juce::ChangeBroadcaster *) {
   refreshControls(false);
 }
 
-void AudioSettingsContent::beginDeviceChange(
-    std::function<juce::String()> operation, bool rescanDevices) {
-  if (deviceChangePending)
-    return;
-
+void AudioSettingsContent::showDeviceChange() {
   deviceChangePending = true;
   statusAnimation.beginBusy();
   statusTitleLabel.setText(L"正在切换音频设备", juce::dontSendNotification);
@@ -277,7 +277,13 @@ void AudioSettingsContent::beginDeviceChange(
   updateControlEnabledState();
   startTimerHz(60);
   repaint(statusCardBounds);
+}
 
+void AudioSettingsContent::beginDeviceChange(
+    std::function<juce::String()> operation, bool rescanDevices) {
+  if (deviceChangePending)
+    return;
+  showDeviceChange();
   auto safeThis = juce::Component::SafePointer<AudioSettingsContent>(this);
   juce::Timer::callAfterDelay(45, [safeThis, operation = std::move(operation),
                                    rescanDevices]() mutable {
@@ -436,15 +442,21 @@ void AudioSettingsContent::updateDeviceStatus() {
       formatAudioBufferSize(deviceState.outputLatency, deviceState.sampleRate);
   const auto details =
       juce::String(deviceState.bitDepth) + L"-bit · 输出延迟 " + latency;
-  const auto audioState = core.state().audio;
   statusTitleLabel.setText(L"设备已连接", juce::dontSendNotification);
   statusDetailLabel.setText(details, juce::dontSendNotification);
   statusDetailLabel.setTooltip(
       deviceState.deviceName + L" · " +
-      formatAudioSampleRate(deviceState.sampleRate) + L" · " + details +
-      L"\n附加播放延迟上限 " +
-      formatAudioBufferSize(audioState.renderLatencySamples, deviceState.sampleRate) +
-      L"\n缓冲欠载 " + juce::String(audioState.underrunCount));
+      formatAudioSampleRate(deviceState.sampleRate) + L" · " + details);
+}
+
+juce::String AudioSettingsContent::DeviceDetailLabel::getTooltip() {
+  auto text = juce::Label::getTooltip();
+  if (text.isEmpty() || owner.lastError.isNotEmpty())
+    return text;
+  const auto audio = owner.core.state().audio;
+  return text + L"\n附加播放延迟上限 " +
+         formatAudioBufferSize(audio.renderLatencySamples, owner.deviceState.sampleRate) +
+         L"\n缓冲欠载 " + juce::String(audio.underrunCount);
 }
 
 void AudioSettingsContent::updateControlEnabledState() {
