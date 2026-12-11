@@ -1,5 +1,6 @@
 #include "TestHarness.h"
 #include "TestMidiEvents.h"
+#include "Midi/MidiFileLoader.h"
 #include "Midi/MidiPlayer.h"
 
 namespace {
@@ -70,21 +71,44 @@ int runMidiPlaybackTests() {
     miditest::expect(failures, condition, message);
   };
 
-  for (int cc : {120, 123}) {
-    auto notes = std::make_unique<juce::MidiMessageSequence>();
-    addEvent(*notes, juce::MidiMessage::noteOn(1, 60, (juce::uint8)90), 0);
-    addEvent(*notes, juce::MidiMessage::noteOn(2, 60, (juce::uint8)90), 0);
-    addEvent(*notes, juce::MidiMessage::controllerEvent(1, cc, 0), 0.125);
-    addEvent(*notes, juce::MidiMessage::noteOff(2, 60), 0.5);
-    MidiPlayer transport;
-    transport.setSequence(std::move(notes), 1000);
-    transport.setPlaying(true);
-    juce::MidiBuffer events;
-    transport.processBlock(events, 256);
-    expect(findNoteSamplePosition(events, false, 1, 60) == 125 &&
-               !containsNoteOff(events, 2, 60) &&
-               findControllerSamplePosition(events, 1, cc, 0) == 125,
-           "channel mode must release held notes explicitly on the addressed channel");
+  // 从文件到渲染验证同键重奏。通道 1 已被释放，通道 2 仍按下。
+  const TestDirectory directory;
+  for (int cc : {120, 123, 124, 125, 126, 127}) {
+    juce::MidiMessageSequence notes;
+    for (int channel : {1, 2}) {
+      notes.addEvent(juce::MidiMessage::noteOn(channel, 60, (juce::uint8)90), 0);
+      notes.addEvent(juce::MidiMessage::noteOn(channel, 60, (juce::uint8)100), 250);
+      notes.addEvent(juce::MidiMessage::noteOff(channel, 60), 500);
+    }
+    notes.addEvent(juce::MidiMessage::controllerEvent(1, cc, 0), 125);
+    juce::MidiFile file;
+    file.setTicksPerQuarterNote(500);
+    file.addTrack(notes);
+    const auto source = directory.path.getChildFile(juce::String(cc) + ".mid");
+    {
+      auto stream = source.createOutputStream();
+      if (!stream || !file.writeTo(*stream, 0))
+        throw std::runtime_error("Could not write channel release fixture");
+    }
+    std::unique_ptr<juce::MidiMessageSequence> parsed;
+    if (const auto result = readMidiSequence(source, parsed); result.failed())
+      throw std::runtime_error(result.getErrorMessage().toStdString());
+    for (auto mode : {MidiPlayer::ProcessMode::realtime, MidiPlayer::ProcessMode::offline}) {
+      MidiPlayer transport;
+      transport.setSequence(std::make_unique<juce::MidiMessageSequence>(*parsed), 1000);
+      transport.setPlaying(true);
+      juce::MidiBuffer initial, retrigger;
+      transport.processBlock(initial, 250, mode);
+      transport.processBlock(retrigger, 1, mode);
+      expect(initial.getNumEvents() == 4 && findNoteSamplePosition(initial, false, 1, 60) == 125 &&
+                 !containsNoteOff(initial, 2, 60) && findControllerSamplePosition(initial, 1, cc, 0) == 125,
+             "channel mode must release only the addressed channel at the original offset");
+      expect(retrigger.getNumEvents() == 3 && !containsNoteOff(retrigger, 1, 60) &&
+                 findNoteEventIndex(retrigger, true, 1, 60) == 0 &&
+                 findNoteEventIndex(retrigger, false, 2, 60) == 1 &&
+                 findNoteEventIndex(retrigger, true, 2, 60) == 2,
+             "only the still-held key needs a note-off before its next attack");
+    }
   }
 
   MidiPlayer midiPlayer;

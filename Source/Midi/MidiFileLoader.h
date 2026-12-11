@@ -81,6 +81,7 @@ inline juce::Result readMidiSequence(const juce::File &file,
   if (input == nullptr)
     return juce::Result::fail(L"无法读取 MIDI 文件: " + file.getFullPathName());
   juce::MidiFile midi;
+  // 保留文件原始松键。通道模式消息也会结束按键，补发松键由播放时的按键状态决定。
   if (!midi.readFrom(*input, false) || midi.getNumTracks() == 0)
     return juce::Result::fail(L"MIDI 文件格式无效: " + file.getFullPathName());
 
@@ -139,23 +140,13 @@ inline juce::Result readMidiSequence(const juce::File &file,
       ++end;
     if (end > start + 1)
       midi_file_detail::orderCoincidentNotes(events, start, end, noteSlots, orderedNotes);
-    for (; start < end; ++start)
-      parsed->addEvent(*events[start].message);
-  }
-  parsed->updateMatchedPairs();
-
-  double eventTime = -1.0;
-  int eventsAtTime = 0;
-  for (const auto *event : *parsed) {
-    const auto &message = event->message;
-    if (message.isMetaEvent())
-      continue;
-    if (message.getTimeStamp() != eventTime) {
-      eventTime = message.getTimeStamp();
-      eventsAtTime = 0;
+    int eventsAtTime = 0;
+    for (; start < end; ++start) {
+      const auto &message = *events[start].message;
+      if (!message.isMetaEvent() && ++eventsAtTime > PluginBridge::MidiPacketLimits::maxEventsPerBlock)
+        return juce::Result::fail(PluginBridge::midiDensityError() + L" 文件: " + file.getFullPathName());
+      parsed->addEvent(message);
     }
-    if (++eventsAtTime > PluginBridge::MidiPacketLimits::maxEventsPerBlock)
-      return juce::Result::fail(PluginBridge::midiDensityError() + L" 文件: " + file.getFullPathName());
   }
   sequence = std::move(parsed);
   return juce::Result::ok();

@@ -418,7 +418,6 @@ private:
     auto snapshot = std::make_unique<SequenceSnapshot>();
     snapshot->sequenceSeconds = std::move(*seconds);
     snapshot->sequenceSeconds.sort();
-    snapshot->sequenceSeconds.updateMatchedPairs();
     snapshot->timeline.build(snapshot->sequenceSeconds);
     snapshot->sequenceSamples = snapshot->sequenceSeconds;
 
@@ -540,7 +539,13 @@ private:
     if (midiChannel > 0) {
       const auto channel = static_cast<size_t>(midiChannel - 1);
       if (message.isNoteOnOrOff()) {
-        activeNotes[channel][static_cast<size_t>(message.getNoteNumber())] = message.isNoteOn();
+        const int note = message.getNoteNumber();
+        auto &held = activeNotes[channel][static_cast<size_t>(note)];
+        const bool attack = message.isNoteOn();
+        // 同键重奏只释放仍按下的键。通道释放、定位和显式松键都已更新此状态。
+        if (attack && held)
+          buffer.addEvent(juce::MidiMessage::noteOff(midiChannel, note), sampleOffset);
+        held = attack;
       } else if (message.isChannelPressure()) {
         activeChannelPressure[channel] = message.getChannelPressureValue() != 0;
       } else if (message.isController()) {
